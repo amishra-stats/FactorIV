@@ -1,333 +1,65 @@
-# Simulation Study for Factor-IV Framework
+# Factor IV simulations
 
-Here we provide details of simulation pipeline for evaluating **Factor-IV**, a supervised latent-factor instrumental variable (IV) method for recovering causal effects in high-dimensional biological systems.
+Run the commands below from the repository root.
 
-The workflow combines:
+## Install dependencies
 
-- Data generation via a flexible IV simulation engine (`simulate_data.R`)
-- Analysis and comparison across multiple scenarios (`SimulationStudy.Rmd`)
-- Supporting function for output analysis (`simulate_analysis.R`)
-- Storage of fitted models in `output/`
-- Publication-ready figures in `plots/`
+In R, install the benchmark packages and the compatible Bioconductor release for your R version.
 
-The goal is to systematically compare **Factor-IV** against naïve methods that ignore endogeneity, under a variety of realistic data-generating mechanisms.
-
----
-
-## 1. Folder Structure
-
-A typical layout of the `Simulation` folder is:
-
-```text
-Simulation/
-│
-├── simulate_data.R           # Data-generation engine for IV simulations
-├── simulate_analysis.R       # Suuporting function for output analysis
-├── SimulationStudy.Rmd       # Main simulation workflow & analysis
-│
-├── output/                   # Saved simulation objects and metrics
-│     ├── Gaussian_confounder_spreduced.rds            # Gaussian setting with unobserved confounder
-│     ├── Gaussian_correlated_error_spreduced.rds      # Gaussian setting with correlated errror 
-│     ├── NB_confounder_spreduced.rds                  # Negative Binomial setting with unobserved confounder
-│     ├── NB_correlated_error_spreduced.rds            # Negative Binomial setting with correlated errror 
-│
-└── plots/                    # Plots for comparison and diagnostics
-      ├── Gaussian_confounder_alpha_comparison.pdf
-      |── Gaussian_confounder_model_fit_true.pdf
-      ├── Gaussian_correlated_error_alpha_comparison.pdf
-      |── Gaussian_correlated_error_model_fit_true.pdf
-      ├── NB_confounder_alpha_comparison.pdf
-      |── NB_confounder_model_fit_true.pdf
-      ├── NB_correlated_error_alpha_comparison.pdf
-      |── NB_correlated_error_model_fit_true.pdf
+```r
+install.packages(c("BiocManager", "remotes", "glmnet"))
+BiocManager::install("DESeq2")
+remotes::install_github("amishra-stats/gofar")
+remotes::install_github("amishra-stats/nbfar")
 ```
 
+The benchmark also uses MASS, a recommended R package. The local fits used gofar 0.1, nbfar 0.1, glmnet 5.2, MASS 7.3-65, and DESeq2 1.54.2. The installation commands select the currently available revisions. Record your package versions when comparing results.
 
----
+## Replicated benchmark
 
-## 2. Data-Generation Engine (`simulate_data.R`)
+Each of the eight settings uses seeds 123–132, 200 observations, 100 exposures, 40 instruments, and a rank-three generating map. Gaussian and negative binomial exposures each have a continuous outcome. Endogeneity comes from either an unobserved confounder or a shared error draw affecting five exposures. The structural coefficient is either fully aligned with the loading space or contains an orthogonal component of norm 0.8.
 
-The file `simulate_data.R` defines a function (e.g. `simulate_iv_data()`) that generates synthetic data under a high-dimensional IV framework. The core objects are:
+- `SimulationStudy_Linear_Benchmark.R` fits Gaussian Factor IV, Gaussian Ridge IV, and feature-wise OLS.
+- `SimulationStudy_NB_Benchmark.R` fits NB-FAR, log-link NB Ridge IV, DESeq2, and feature-wise NB regression.
+- Both fit scripts source `simulate_data.R` and `simulate_analysis.R`. They save the IV estimates with and without Benjamini–Hochberg screening at 0.05 across fitted directions.
+- `SimulationStudy.Rmd` contains the separate single-run illustrations. Rendering it requires rmarkdown, ggplot2, dplyr, and tidyr in addition to the benchmark packages. Knit from the notebook directory.
 
-- **Instruments**: $Z \in \mathbb{R}^{n \times m}$
-- **High-dimensional exposures** (e.g. microbes, metabolites): $X \in \mathbb{R}^{n \times d}$
-- **Observed confounders**: $Q \in \mathbb{R}^{n \times c}$
-- **Latent factors**: $U \in \mathbb{R}^{n \times k}$ encoded via sparse loadings
-- **Outcome**: $Y \in \mathbb{R}^n$
+Run all seeds in parallel and generate the summaries. The launcher can start up to 20 workers and reuses existing seed files. Use a fresh results directory for a full rerun.
 
-### 2.1 Latent Factor & First-Stage Model
-
-A supervised factor structure is imposed via sparse matrices $\( U \)$ and $\( V \)$ and a diagonal matrix $\( D \)$:
-
-```math
-X = Z U D V^\top + Q \Gamma + \varepsilon,
+```bash
+FACTORIV_RESULTS_DIR=Simulation/output_benchmark_reproduction \
+  bash Simulation/run_sparse_shared_error_benchmark.sh
 ```
 
-where:
+To run one seed per family in a separate folder:
 
-- $U \in \mathbb{R}^{m \times k}$ and $V \in \mathbb{R}^{d \times k}$ are sparse and column-normalized,
-- $D$ controls the strength of each latent factor,
-- $\Gamma \in \mathbb{R}^{c \times d}$ describes the contribution of observed confounders $Q$,
-- $\varepsilon$ is noise scaled to achieve a prescribed **signal-to-noise ratio (SNR)** in the first stage.
-
-### 2.2 Outcome Model
-
-The causal signal is carried through the instrument–factor path:
-
-```math
-\text{LF} = Z U D, \qquad
-Y = \text{LF} \alpha + Q \eta + \delta,
+```bash
+export FACTORIV_RESULTS_DIR=Simulation/output_benchmark_smoke
+Rscript Simulation/SimulationStudy_Linear_Benchmark.R 123
+Rscript Simulation/SimulationStudy_NB_Benchmark.R 123
 ```
 
-where:
+The full launcher writes per-seed RDS files under `Linear/` and `NB/`, logs under `logs/`, and tables and figures under `plots/`. The manuscript table is `plots/main_methods_comparison.tex`, with a CSV of the same summary. The IV columns report projection RMSE with Monte Carlo standard errors. The association columns use Spearman correlations of absolute raw coefficient ranks against the absolute generating projected effects.
 
-- $\alpha \in \mathbb{R}^k$ are the **true causal effects of the latent factors** (sparse or dense, depending on the setting),
-- $\( \eta \in \mathbb{R}^c \)$ encodes the effects of confounders,
-- $\( \delta \)$ is outcome noise scaled to match target $\( \text{SNR}_Y \)$.
+Regenerate the manuscript table from a completed run without refitting:
 
-Note that in the high-dimensional setting, the “true” effect of each individual covariate in $\( X \)$ can be thought of as embedded in $\( V \alpha \)$, though the simulation is parameterized at the factor level.
-
-### 2.3 Endogeneity Mechanisms
-
-Two sources of endogeneity can be toggled via arguments:
-
-1. **Correlated Error (`endog_mode = "correlated_error"`)**
-
-   A shared error component drives both $\( X \)$ and $\( Y \)$:
-
-```math
-   \varepsilon = \sqrt{\text{tem}}\, e_1 \mathbf{1}_d^\top + \sqrt{1-\text{tem}}\, e_3,
-   \quad
-   \delta = \sqrt{\text{tem}}\, e_1 + \sqrt{1-\text{tem}}\, e_2,
+```bash
+Rscript Simulation/plot_feature_rankings.R Simulation/output_benchmark_reproduction
+Rscript Simulation/summarize_manuscript_benchmark.R Simulation/output_benchmark_reproduction
 ```
 
-   where $\( e_1 \)$ and $\( e_2 \)$ are independent standard normal random variables, and $\( e_3 \)$ is $\( e_1 \)$ plus $\( e_2 \)$.
+## Identification gap
 
-   where `tem` controls the strength of the correlation (endogeneity).
+`identification_gap.R` implements the two Gaussian designs described in the supplement. One varies the orthogonal component while pairing identical observed datasets. The other generates outcomes from a fixed partially aligned structural effect. Both compare squared Euclidean error against the projected and full effects across sample sizes. The oracle fit uses the generating loadings and verifies the squared identification gap within each replicate.
 
-2. **Latent Confounder (`endog_mode = "confounder"`)**
-
-   A shared unobserved confounder $\( U_c \)$ directly affects both $\( X \)$ and $\( Y \)$:
-
-  ```math
-   X = Z\beta + Q\Gamma + \lambda_X U_c + \varepsilon,
-   \quad
-   Y = \text{LF} \alpha + Q\eta + \lambda_Y U_c + \delta.
-  ```
-
-   Here `tem` (or derived scaling parameters) controls how strongly $\( U_c \)$ induces endogeneity.
-
-### 2.4 SNR Control
-
-The function rescales the noise terms so that:
-
-  ```math
-\text{SNR}_X
-\approx 
-\frac{\mathbb{E}[\text{signal}_X^2]}{\mathbb{E}[\varepsilon^2]}, \qquad
-\text{SNR}_Y
-\approx
-\frac{\mathbb{E}[\text{signal}_Y^2]}{\mathbb{E}[\delta^2]}
+```bash
+Rscript Simulation/identification_gap.R Simulation/output_identification_gap
 ```
 
-match user-specified target values `snr_X` and `snr_Y`.  
-Empirical SNRs (computed from the simulated sample) are returned for diagnostics.
+The default run fits 150 replicates at each sample size in each design. Append an integer such as `1` for a shorter run at the same sample sizes. The script writes replicate errors, summary means and Monte Carlo standard errors, and a PDF. This driver reconstructs the documented designs with seed 123. The original run script and seeds were unavailable, so the resulting Monte Carlo values and figure layout can differ from the supplement.
 
-### 2.5 Distributional Family (Gaussian vs NB)
+The analytic identification-gap figure uses base R:
 
-- **Gaussian**: `family = "Gaussian"`  
-  $\( X \)$ is continuous, using the linear model as written above.
-
-- **Negative Binomial**: `family = "NB"`  
-  Each entry of $\(X\)$ is generated from an NB model:
-
-```math
-  \mu = \exp(LP), \quad
-  X_{ij} \sim \text{NB}(\mu_{ij}, \text{disp}),
-  ```
-
-  where `disp` controls overdispersion and `LP` is the linear predictor.
-
-The returned object typically includes:
-
-- `Z, Q, X, Y`
-- `betaU, betaV, D, beta`
-- `alpha, gam, eta`
-- `eps, delta`
-- `signal_X, signal_Y`
-- empirical `snr_X_emp`, `snr_Y_emp`
-- configuration list: dimensions, SNR, family, endogeneity mode, etc.
-
----
-
-## 3. Simulation Study (`SimulationStudy.Rmd`)
-
-`SimulationStudy.Rmd` orchestrates full  experiments:
-
-### 3.1 Study Design
-
-For each scenario, the RMarkdown typically varies:
-
-- **Dimensions**: $\(n, d, m, c, k\)$
-- **Endogeneity strength**: `tem`
-- **SNR levels**: `snr_X`, `snr_Y`
-- **Family**: `"Gaussian"` vs `"NB"`
-- **Endogeneity mode**: `"correlated_error"` vs `"confounder"`
-
-A loop over combinations of these settings:
-
-1. Calls `simulate_iv_data(...)` (from `simulate_data.R`)
-2. Fits different estimators of the causal effect
-3. Computes performance metrics
-4. Stores fitted objects and summary statistics in `output/`
-5. Generates comparison plots in `plots/`
-
-### 3.2 Naïve Estimator (Ignoring Instruments)
-
-The naïve approach regresses **each exposure on the outcome and confounders**, effectively ignoring the IV structure:
-
-- For Gaussian $\(X\)$:  
-  Linear regression / multiple regression:
-  ```math
-  X_j ~ Y + Q.
-  ```
-
-- For NB/count $\(X\)$:  
-  DESeq2 vignette-style models:
-  ```math
-  X_j ~ Y + Q
-  ```
-  with NB likelihood and dispersion estimation.
-
-From these models, we extract:
-
-- naive coefficient $\( \hat{\alpha}^{\text{naive}}_j \)$
-- p-values and FDR-adjusted p-values
-- set coefficients to 0 if not significant (adjusted p-value > threshold).
-
-### 3.3 Factor-IV Estimator
-
-The Factor-IV pipeline typically proceeds through:
-
-1. **Supervised factor model** (e.g., GOFAR or related methods):  
-  ```math
-   X \approx U D V^\top
-  ```
-   where $\(U\)$ is linked to $\(Z\)$ and $\(Q\)$.
-
-2. **Instrumental-variables outcome model** using the learned latent factors (`U_hat`) and instruments (`Z`):
-
-   - 2SLS / GMM / IV-probit depending on the design.  
-   - Extract latent-factor-level estimates $\( \hat{\alpha}^{\text{IV}} \)$.
-
-3. Optionally, transform back to feature space using $\(V\)$ for per-feature causal interpretation.
-
-### 3.4 Performance Metrics
-
-For each scenario, the simulation computes:
-
-- **Mean Squared Error (MSE)** of α-estimates is given by $\text{MSE}(\hat{\alpha}) = \frac{1}{k}\sum_{i=1}^k (\hat{\alpha}_i - \alpha_i)^2$ (or in feature space, using $\(V\alpha\)$ if desired),
-
-- **R²** from regressing estimated α on true α:
-  - Factor-IV vs True
-  - Naïve vs True
-
-- **Support recovery** summaries (TP, FP, FN) if α is sparse.
-
-These metrics are saved in the `output/` folder for later aggregation.
-
----
-
-## 4. Plots (`plots/`)
-
-The `plots/` folder contains figures that visually compare methods across scenarios.
-
-Typical plots include:
-
-### 4.1 Scatterplots: True vs Estimated Effects
-
-Faceted comparison of **Factor-IV** and **Naïve OLS/GLM**:
-
-- X-axis: True α  
-- Y-axis: Estimated α  
-- Per-method panels (Factor-IV, Naïve)  
-- R² and MSE annotated in titles or subtitles.
-
-These show how closely each estimator recovers the ground-truth signal.
-
-### 4.2 SNR Sensitivity
-
-Plots illustrating how performance changes as:
-
-- `snr_X` and `snr_Y` vary,
-- or as `tem` increases/decreases (endogeneity strength).
-
-Examples:
-
-- MSE vs SNR curves
-- Heatmaps over `(snr_X, snr_Y)` combinations.
-
-### 4.3 Endogeneity Effect
-
-Diagnostic plots showing:
-
-- correlation between a representative $\( X_j \)$ and $\(Y\)$,
-- correlation between a representative $\( Z_j \)$ and$ \(Y\)$,
-- to visually confirm endogeneity and the relevance of instruments.
-
----
-
-## 5. Running the Entire Simulation
-
-To reproduce the simulation study:
-
-1. Ensure the working directory is the `Simulation` folder.
-2. Open `SimulationStudy.Rmd` in RStudio (or call from terminal):
-   ```r
-   rmarkdown::render("SimulationStudy.Rmd")
-   ```
-3. This will:
-   - source `simulate_data.R`, `simulate_analysis.R`,
-   - generate data for each scenario,
-   - fit models (naïve & Factor-IV),
-   - save results to `output/`,
-   - generate plots in `plots/`.
-
----
-
-## 6. Interpreting Results
-
-### 6.1 When Factor-IV Should Outperform Naïve Methods
-
-- **Non-zero endogeneity** (`tem` moderately large),
-- Strong instrument–latent factor relationship,
-- Moderate or high noise in $\(X\)$ or $\(Y\)$,
-- Sparse signals in $\( \alpha \)$ and structured loading matrices.
-
-Under these settings, naïve methods are biased, while Factor-IV recovers a consistent estimate (up to finite-sample error and factor estimation error).
-
-### 6.2 When Naïve Methods May Look Competitive
-
-- When endogeneity is very weak (`tem` near 0),
-- When instruments are weak or nearly irrelevant,
-- In very low-noise settings with simple confounding.
-
-Simulation results across SNR and `tem` help illustrate these transitions.
-
----
-
-## 7. Extending the Simulation
-
-You can:
-
-- Modify `simulate_data.R` to:
-  - change sparsity of `U`, `V`, `alpha`,
-  - alter distributions of `Z` and `Q`,
-  - add additional outcome types (binary, survival, etc.).
-
-- Extend `SimulationStudy.Rmd` to:
-  - add more methods (e.g., ridge IV, Lasso-2SLS),
-  - include power and Type I error analyses,
-  - generate summary tables for inclusion in the manuscript.
-
----
+```bash
+Rscript Simulation/identification_gap_theory.R Simulation/output_identification_gap/identification_gap_theory.pdf
+```

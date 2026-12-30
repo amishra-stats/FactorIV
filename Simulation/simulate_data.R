@@ -48,9 +48,13 @@ simulate_iv_data <- function(
     disp = 2,                     # NB dispersion
     family = "Gaussian",          # "Gaussian" or "NB"
     endog_mode = "correlated_error", # "confounder" or "correlated_error"
-    seed = 123) {
+    seed = 123, disjoint_loadings = FALSE, fixed_error_scale = FALSE,
+    affected_pct = 100) {
+  stopifnot(is.numeric(affected_pct), length(affected_pct) == 1L,
+            is.finite(affected_pct), affected_pct >= 0, affected_pct <= 100)
   set.seed(seed)
   library(MASS)
+  affected <- integer(0)
   
   # -------------------------------------------
   # 1. Latent structure and parameters
@@ -60,10 +64,23 @@ simulate_iv_data <- function(
   # Z <- matrix(rnorm(n * m), n, m)
   
   # Sparse βU, βV
-  betaU <- matrix(runif(m * k, -1, 1), m, k)
-  betaU[abs(betaU) < 0.75] <- 0
-  # betaU <- sweep(betaU, 2, sqrt(colSums(betaU^2)), FUN = "/")
-  
+  sparse_loadings <- function(size) {
+    loadings <- matrix(runif(size * k, -1, 1), size, k)
+    if (disjoint_loadings) {
+      width <- floor(size / (2 * k))
+      stopifnot(width > 0)
+      loadings <- matrix(0, size, k)
+      for (i in seq_len(k)) {
+        block <- (i - 1) * width + seq_len(width)
+        loadings[block, i] <- sample(c(-1, 1), width, replace = TRUE) / sqrt(width)
+      }
+    } else {
+      loadings[abs(loadings) < 0.75] <- 0
+    }
+    loadings
+  }
+  betaU <- sparse_loadings(m)
+
   # Instruments
   # set.seed(123)
   # p <- 20; r <- 3; n <- 200
@@ -71,8 +88,7 @@ simulate_iv_data <- function(
   Xsigma <- 0.5^abs(outer(1:m, 1:m, "-"))
   Z <- simulate_X_given_U(betaU, n, Xsigma)
   
-  betaV <- matrix(runif(d * k, -1, 1), d, k)
-  betaV[abs(betaV) < 0.75] <- 0
+  betaV <- sparse_loadings(d)
   betaV <- sweep(betaV, 2, sqrt(colSums(betaV^2)), FUN = "/")
   betaV <- t(betaV)
   
@@ -108,7 +124,10 @@ simulate_iv_data <- function(
       var_noise  <- mean(noise^2)
       noise * sqrt(var_signal / (snr_target * var_noise))
     }
-    eps <- scale_to_snr(signal_X, eps_raw, snr_X)
+    # Optional population calibration keeps the error law fixed given Z and Q.
+    exposure_variance <- (sum((D %*% betaV)^2) + sum(gam^2)) / d
+    eps <- if (fixed_error_scale) eps_raw * sqrt((exposure_variance + mean(temp^2)) / snr_X) else
+      scale_to_snr(signal_X, eps_raw, snr_X)
     
     
     # Generate X (Gaussian or NB)
@@ -136,7 +155,13 @@ simulate_iv_data <- function(
     e2 <- matrix(rnorm(n * 1), n, 1)
     e3 <- matrix(rnorm(n * d), n, d)
     
-    eps_raw <- sqrt(tem) * e1 %*% matrix(1, 1, d) + sqrt(1 - tem) * e3
+    affected_count <- if (affected_pct == 0) 0L else max(1L, round(d * affected_pct / 100))
+    affected <- if (affected_count == d) seq_len(d) else sort(sample.int(d, affected_count))
+    eps_raw <- e3
+    if (length(affected)) {
+      eps_raw[, affected] <- sqrt(tem) * e1 %*% matrix(1, 1, length(affected)) +
+        sqrt(1 - tem) * e3[, affected, drop = FALSE]
+    }
     delta_raw <- sqrt(tem) * e1 + sqrt(1 - tem) * e2
     
     signal_X <- Z %*% beta + Q %*% gam
@@ -145,7 +170,10 @@ simulate_iv_data <- function(
       var_noise  <- mean(noise^2)
       noise * sqrt(var_signal / (snr_target * var_noise))
     }
-    eps <- scale_to_snr(signal_X, eps_raw, snr_X)
+    # Optional population calibration keeps the error law fixed given Z and Q.
+    exposure_variance <- (sum((D %*% betaV)^2) + sum(gam^2)) / d
+    eps <- if (fixed_error_scale) eps_raw * sqrt(exposure_variance / snr_X) else
+      scale_to_snr(signal_X, eps_raw, snr_X)
     LP <- signal_X + eps
     
     # Generate X (Gaussian or NB)
@@ -156,14 +184,18 @@ simulate_iv_data <- function(
       # LF <- Z %*% betaU %*% D
       # signal_Y <- LF %*% alpha + Q %*% eta
       signal_Y <- signal_X %*% alpha + Q %*% eta
-      delta <- scale_to_snr(signal_Y, delta_raw, snr_Y)
+      outcome_variance <- sum((D %*% betaV %*% alpha)^2) + sum((gam %*% alpha + eta)^2)
+      delta <- if (fixed_error_scale) delta_raw * sqrt(outcome_variance / snr_Y) else
+        scale_to_snr(signal_Y, delta_raw, snr_Y)
       Y <- signal_Y + delta
     } else {
       X <- LP
       # LF <- Z %*% betaU %*% D
       # signal_Y <- LF %*% alpha + Q %*% eta
       signal_Y <- signal_X %*% alpha + Q %*% eta
-      delta <- scale_to_snr(signal_Y, delta_raw, snr_Y)
+      outcome_variance <- sum((D %*% betaV %*% alpha)^2) + sum((gam %*% alpha + eta)^2)
+      delta <- if (fixed_error_scale) delta_raw * sqrt(outcome_variance / snr_Y) else
+        scale_to_snr(signal_Y, delta_raw, snr_Y)
       Y <- signal_Y + delta
     }
     
@@ -204,10 +236,11 @@ simulate_iv_data <- function(
     snr_X_emp = snr_X_emp,
     snr_Y_emp = snr_Y_emp,
     Uc = Uc,
+    affected = affected,
     config = list(
       n = n, d = d, m = m, c = c, k = k,
       snr_X = snr_X, snr_Y = snr_Y, tem = tem,
-      family = family, endog_mode = endog_mode
+      family = family, endog_mode = endog_mode, affected_pct = affected_pct
     )
   )
 }

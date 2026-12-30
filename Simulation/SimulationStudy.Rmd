@@ -8,8 +8,19 @@ output: html_document
 # Notes: Annotated for readability; core logic unchanged.
 rm(list = ls())   
 knitr::opts_chunk$set(echo = TRUE)
-source("~/Documents/ProjectMD/factorIV/Simulation/simulate_data.R")
-source("~/Documents/ProjectMD/factorIV/Simulation/simulate_analysis.R")
+source("simulate_data.R")
+source("simulate_analysis.R")
+dir.create("plots", showWarnings = FALSE)
+# Screen the second-stage factor coefficients with BH at 0.05.
+screen_factor_coefficients <- function(fit, rank) {
+  tau <- coef(fit)[1L + seq_len(rank)]
+  tests <- coef(summary(fit))
+  p <- tests[match(names(tau), rownames(tests)), "Pr(>|t|)"]
+  adjusted <- p.adjust(p, method = "BH")
+  tau[is.na(adjusted) | adjusted > 0.05] <- 0
+  tau
+}
+
 library(gofar)    # Load package
 library(ggplot2)
 library(dplyr)
@@ -75,7 +86,7 @@ control$se1 <- 1
 # Model fitting: GOFAR(S) (full data)
 set.seed(SD)    # Fix RNG seed for reproducibility
 rank.est <- 5
-# fit.seqT <- gofar_p(scale(X, center = F, scale = F),
+# fit.seqT <- gofar_s(scale(X, center = F, scale = F),
 #                     scale(cbind(Q,Z), center = F, scale = F), cIndex = 1:c,
 #                    nrank = rank.est, family = family,
 #                    nlambda = nlam, familygroup = familygroup,
@@ -86,17 +97,18 @@ rank.est <- 5
 load(sprintf("output/%s_spreduced.rds", case))
 
 # Investigate solution path of each of the unit-rank components
-plot(colMeans(fit.seqT$cv_details[[1]]$dev))
-plot(colMeans(fit.seqT$cv_details[[2]]$dev))
-plot(colMeans(fit.seqT$cv_details[[3]]$dev))
-plot(colMeans(fit.seqT$cv_details[[4]]$dev))
+# plot(colMeans(fit.seqT$cv_details[[1]]$dev))
+# plot(colMeans(fit.seqT$cv_details[[2]]$dev))
+# plot(colMeans(fit.seqT$cv_details[[3]]$dev))
+# plot(colMeans(fit.seqT$cv_details[[4]]$dev))
 # ---------------------------------------------------------
 
 # Extract latent factor for the second stage of IV analysis
 perf <- rep(0,3)
 ZU <- Z %*% fit.seqT$U %*% diag(fit.seqT$D)
 fit.ls1 <- fit.ls <- lm(Y ~ ZU+Q)    # Fit model
-alpha_iv <- fit.seqT$V %*% coef(fit.ls1)[2:(ncol(fit.seqT$V)+1)]
+tau_screened <- screen_factor_coefficients(fit.ls1, ncol(ZU))
+alpha_iv <- fit.seqT$V %*% tau_screened
 plot(Y,predict(fit.ls))
 abline(a = 0, b = 1, col=2)
 perf[1] <- summary(lm(Y~predict(fit.ls)))$r.squared    # Fit model
@@ -169,7 +181,7 @@ pl_2
 
 
 ## Add GMM estimatoer
-Ua <- ZU%*%coef(fit.ls1)[2:(ncol(ZU)+1)]
+Ua <- ZU %*% tau_screened
 Uta <- Z %*% beta %*% alpha
 # Uta <- Z %*% betaU %*% D %*% alpha
 plot(Uta,Ua)
@@ -205,7 +217,7 @@ pl_3 <- ggplot(pldf, aes(x = Y, y = Yh)) +     # Begin plot
 
 
 perf
-# 0.8374898 0.8659963 0.9640879
+# 0.8313122 0.9973634 0.9972832
 
 ## make plots for correct estimation in case of fully specified model with R-square 
 pdf(sprintf("plots/%s_model_fit_true.pdf", case), width = 12, height = 4)
@@ -372,9 +384,9 @@ nlam <- 20 # number of tuning parameter
 SD <- 123
 set.seed(SD)    # Fix RNG seed for reproducibility
 rank.est <- 5
-# fit_seq_count <- nbfar(X, cbind(Q,Z), maxrank = 8, nlambda = nlam, 
+# fit_seq_count <- nbfar(X, cbind(Q,Z), maxrank = 8, nlambda = nlam,
 #                     cIndex = 1:c,
-#                     ofset = offset, control = control_nbfar, 
+#                     ofset = offset, control = control_nbfar,
 #                     nfold = 5, nthread = 5)
 
 # Diagnosis of the the cross validation 
@@ -390,7 +402,7 @@ set.seed(SD)
 if (c==0) cIndex <- NULL else cIndex <- 1:c
 control_nbrr <- nbfar_control(initmaxit = 500, initepsilon = 1e-9, 
                               cap_percentile = 1.00)
-# nbrrr_test <- nbrrr(X, cbind(Q,Z), maxrank = 5, 
+# nbrrr_test <- nbrrr(X, cbind(Q,Z), maxrank = 5,
 #                     cIndex = cIndex, ofset = offset,
 #                     control = control_nbrr, nfold = 5)
 # plot(colMeans( nbrrr_test$cv.err))
@@ -404,7 +416,8 @@ fit.seqT <- fit_seq_count
 perf <- rep(0,3)
 ZU <- Z %*% fit.seqT$U %*% diag(fit.seqT$D)
 fit.ls1 <- fit.ls <- lm(Y ~ ZU+Q)    # Fit model
-alpha_iv_nb <- fit.seqT$V %*% coef(fit.ls1)[2:(ncol(fit.seqT$V)+1)]
+tau_screened <- screen_factor_coefficients(fit.ls1, ncol(ZU))
+alpha_iv_nb <- fit.seqT$V %*% tau_screened
 plot(Y,predict(fit.ls))
 abline(a = 0, b = 1, col=2)
 perf[1] <- summary(lm(Y~predict(fit.ls)))$r.squared    # Fit model
@@ -477,7 +490,7 @@ pl_2
 
 
 ## Add GMM estimatoer
-Ua <- ZU%*%coef(fit.ls1)[2:(ncol(ZU)+1)]
+Ua <- ZU %*% tau_screened
 Uta <- Z %*% beta %*% alpha
 # Uta <- Z %*% betaU %*% D %*% alpha
 plot(Uta,Ua)
@@ -513,7 +526,7 @@ pl_3 <- ggplot(pldf, aes(x = Y, y = Yh)) +     # Begin plot
 
 
 perf
-# 0.8150883 0.8824405 0.9710403
+# 0.8391122 0.9052663 0.9706949
 
 ## make plots for correct estimation in case of fully specified model with R-square 
 pdf(sprintf("plots/%s_model_fit_true_nb.pdf", case), width = 12, height = 4)
